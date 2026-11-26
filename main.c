@@ -114,32 +114,84 @@ uint32_t get_inode_address(struct dinode* inode, int addr_number) {
             (((uint32_t) inode->di_addr[x+2]));
 }
 
-int read_inode_data(struct dinode* inode, void* buf, int offset, int length) {
+#define NINDIR (BSIZE / sizeof(uint32_t))   /* 512 block pointers per indirect block */
+
+/* Read entry 'index' from indirect block 'blk'. Pointers are 32-bit big-endian. */
+static int read_indirect(uint32_t blk, uint32_t index, uint32_t* out) {
+    uint32_t value;
+    if (blk == 0) {
+        *out = 0;
+        return 0;
+    }
+    if (my_pread(image_fd, &value, sizeof(value),
+                 options.offset + ((off_t)BSIZE * blk) + (index * sizeof(uint32_t))) != sizeof(value))
+        return -1;
+    *out = ntohl(value);
+    return 0;
+}
+
+/*
+ * Map a logical file block to a physical filesystem block.
+ * addr[0..9] are direct, addr[10] single indirect, addr[11] double
+ * indirect, addr[12] triple indirect.  Returns 0 for a hole.
+ */
+static int bmap(struct dinode* inode, uint32_t lbn, uint32_t* pbn) {
+    if (lbn < 10) {
+        *pbn = get_inode_address(inode, lbn);
+        return 0;
+    }
+    lbn -= 10;
+
+    uint32_t span = 1;
+    for (int level = 1; level <= 3; level++) {
+        span *= NINDIR;
+        if (lbn < span) {
+            uint32_t blk = get_inode_address(inode, 9 + level);
+            uint32_t sub = span;
+            for (int l = 0; l < level; l++) {
+                sub /= NINDIR;
+                if (read_indirect(blk, (lbn / sub) % NINDIR, &blk))
+                    return -1;
+            }
+            *pbn = blk;
+            return 0;
+        }
+        lbn -= span;
+    }
+    return -1;
+}
+
+int read_inode_data(struct dinode* inode, void* buf, off_t offset, size_t length) {
 
     if (offset >= inode->di_size) {
         return 0;
     }
 
-    length = min(length, inode->di_size - offset);
+    if (length > (size_t)(inode->di_size - offset))
+        length = inode->di_size - offset;
 
-    int bytes_read = 0;
+    size_t bytes_read = 0;
     uint32_t data_block_address;
 
-    while(bytes_read < length) {
-        int block = (offset + bytes_read) / BSIZE;
-        if (block < 10) {
-            data_block_address = get_inode_address(inode, block);
-        } else {
+    while (bytes_read < length) {
+        uint32_t block = (offset + bytes_read) / BSIZE;
+        if (bmap(inode, block, &data_block_address))
             break;
-        }
 
         int pos_in_block = (offset + bytes_read) % BSIZE;
         int grab = min(length - bytes_read, BSIZE - pos_in_block);
 
-        int count;
-        if ((count = my_pread(image_fd, (char*)buf + bytes_read, grab, options.offset + (BSIZE * data_block_address) + pos_in_block)) < 0) {
-            break;
+        if (data_block_address == 0) {
+            /* sparse hole */
+            memset((char*)buf + bytes_read, 0, grab);
+            bytes_read += grab;
+            continue;
         }
+
+        ssize_t count = my_pread(image_fd, (char*)buf + bytes_read, grab,
+                                 options.offset + ((off_t)BSIZE * data_block_address) + pos_in_block);
+        if (count <= 0)
+            break;
         bytes_read += count;
     }
 

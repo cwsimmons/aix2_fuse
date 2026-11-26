@@ -78,7 +78,7 @@ void do_show(FILE* image_file) {
 
     short index = ntohs(table.header.first);
 
-    printf("Index  IODN Name    Start    Size           Date\n");
+    printf("Index  IODN Name    Start    Size Type          Date\n");
     printf("----------------------------------------------------------\n");
 
     while (index >= 0) {
@@ -99,7 +99,7 @@ void do_show(FILE* image_file) {
         int start = ntohl(entry->start);
         int size = ntohl(entry->size);
 
-        printf("%5d %5d %4s  %7d %7d %s", index, iodn, name, start, size, ctime(&creation));
+        printf("%5d %5d %4s  %7d %7d 0x%.2hhx %s", index, iodn, name, start, size, entry->type, ctime(&creation));
 
         index = ntohs(entry->next);
 
